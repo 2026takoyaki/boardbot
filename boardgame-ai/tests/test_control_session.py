@@ -576,3 +576,206 @@ async def test_음원이_없는_연출은_화면에_표시된다() -> None:
         assert (
             entry["has_voice"] == by_id[entry["id"]].voice_path.exists()
         ), f"{entry['id']}: 음원 유무가 화면에 잘못 전달됐다"
+
+
+# ── 프로그램 — 연출 여러 개를 버튼 하나로 ─────────────────────────────────────
+
+
+def _program_session(
+    steps: tuple[Any, ...],
+) -> tuple[ControlSession, AudioManager, list[WSMessage], MockDriver]:
+    """소리가 붙은 세션 + 걸음을 직접 준 프로그램 하나("t")."""
+    from backend.show_acts import ShowProgram
+
+    driver = MockDriver()
+    sock = _FakeSocket()
+    light = LightController(driver, LightConfig(command_timeout_s=0.5))
+    audio = AudioManager(_ExplodingEngine())  # type: ignore[arg-type]
+    program = ShowProgram(id="t", label="t", hint="", setup="", steps=steps)
+    session = ControlSession(
+        sock,  # type: ignore[arg-type]
+        audio_manager=audio,
+        light_controller=light,
+        show_acts=build_show_acts(15),
+        show_programs=[program],
+    )
+    sent: list[WSMessage] = []
+
+    async def collect(msg: WSMessage) -> None:
+        sent.append(msg)
+
+    audio.attach_broadcast(collect)
+    return session, audio, sent, driver
+
+
+async def _ack_everything(session: ControlSession, sent: list[WSMessage], until: Any) -> None:
+    """화면이 하는 일 — 나온 소리를 다 들었다고 통보한다."""
+    acked: set[str] = set()
+    # 조명 큐가 제 길이만큼 돈다(연출 하나에 몇 초). 넉넉히 기다린다.
+    for _ in range(3000):
+        for m in list(sent):
+            pbid = m.payload.get("playback_id")
+            if m.msg_type in ("sfx_play", "tts_play") and pbid and pbid not in acked:
+                acked.add(pbid)
+                await session.handle_client_message(
+                    {"input_type": "audio_ack", "data": {"playback_id": pbid, "status": "played"}}
+                )
+        if until():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("프로그램이 끝나지 않았다")
+
+
+@pytest.mark.asyncio
+async def test_접속하면_프로그램_목록과_대본을_알려준다() -> None:
+    session, sock = _session(MockDriver())
+    await session.send_hello()
+    programs = {p["id"]: p for p in sock.sent[-1]["payload"]["programs"]}
+    assert list(programs) == ["rule", "slow", "night", "vote"]
+    for p in programs.values():
+        assert p["setup"], f"{p['id']}: 누르기 전에 할 말이 없다"
+        assert p["duration_ms"] > 0
+        assert all(a["has_voice"] for a in p["acts"]), f"{p['id']}: 음원이 빠졌다"
+    # 밤은 눈을 감기고, 늑대를 깨우고, 아침을 연다.
+    assert [a["id"] for a in programs["night"]["acts"]] == [
+        "ww_night", "ww_werewolf", "ww_morning",
+    ]
+    # 시간 끌기는 같은 상황을 진행자만 바꿔 두 번 보여준다.
+    assert [a["persona"] for a in programs["slow"]["acts"]] == ["욕쟁이 할머니", "충청도 아저씨"]
+
+
+def test_재촉_조명은_진행자가_누구든_같다() -> None:
+    """시간이 모자란 것은 시스템이 아는 사실이다. 성격은 말만 바꾼다."""
+    acts = {a.id: a for a in build_show_acts(15)}
+    assert acts["slow_granny"].light == acts["slow_chung"].light
+    assert acts["slow_granny"].light.sequence is not None
+    # 끼어들기와는 모양이 달라야 한다 — 색이 같은 붉은색이라서.
+    assert acts["rule_break"].light.sequence != acts["slow_granny"].light.sequence
+
+
+def test_카운트다운은_음원과_조명이_같은_박자다() -> None:
+    """숫자 하나가 1초. 음원은 그렇게 조립했고 조명도 그렇게 뛴다.
+
+    한쪽만 고치면 "삼"에 빛이 안 뛰고 그 사이에 뛴다. 눈으로는 금방 보이지만
+    고친 사람은 소리를 끄고 보거나 불을 끄고 듣는다.
+    """
+    import wave
+
+    from bulb.scenes import VOTE_COUNT
+
+    act = next(a for a in build_show_acts(15) if a.id == "ww_count")
+    steps = list(VOTE_COUNT.sequence())
+    starts, t = [], 0
+    for step in steps:
+        if step.brightness == 100:
+            starts.append(t)
+        t += step.hold_ms
+    assert starts == [0, 1000, 2000, 3000, 4000], starts
+    # "투표 종료"(5초)에 꺼진다 — 축하가 아니라 닫힘이다.
+    assert steps[-1].brightness == 1 and t - steps[-1].hold_ms == 5000
+    assert act.light.scene.is_blackout, "큐가 끝나고 돌아갈 바탕이 암전이어야 꺼진 채로 남는다"
+    with wave.open(str(act.voice_path), "rb") as w:
+        seconds = w.getnframes() / w.getframerate()
+    assert 5.5 < seconds < 7.0, "음원이 다섯을 세는 길이가 아니다"
+
+
+@pytest.mark.asyncio
+async def test_프로그램은_연출을_순서대로_잇고_목소리를_기다린다() -> None:
+    from backend.show_acts import ShowStep
+
+    session, _audio, sent, _ = _program_session(
+        (
+            ShowStep("bgm", "yacht_walk"),
+            ShowStep("act", "yacht_score"),
+            ShowStep("act", "yacht_upset"),
+        )
+    )
+    await session.handle_client_message({"input_type": "CONTROL_PROGRAM", "data": {"program": "t"}})
+    await _settle()
+
+    # 첫 연출의 목소리를 다 듣기 전에는 다음 연출이 나가면 안 된다.
+    names = [m.payload.get("name") for m in sent if m.msg_type == "sfx_play"]
+    assert names == ["score_normal"], names
+
+    cues = lambda: [  # noqa: E731
+        m["payload"] for m in session.websocket.sent  # type: ignore[attr-defined]
+        if m["msg_type"] == "cue" and m["payload"].get("cue") == "show_program"
+    ]
+    await _ack_everything(session, sent, lambda: any(c["state"] == "done" for c in cues()))
+
+    order = [m.msg_type for m in sent if m.msg_type in ("bgm_play", "sfx_play", "tts_play")]
+    assert order == ["bgm_play", "sfx_play", "tts_play", "sfx_play", "tts_play"], order
+    assert [c.get("act") for c in cues() if c["state"] == "act"] == ["yacht_score", "yacht_upset"]
+
+
+@pytest.mark.asyncio
+async def test_프로그램_안에서는_말이_끝나도_조명이_스스로_물러나지_않는다() -> None:
+    """물러나는 시점은 프로그램이 정한다. 밤 색에 여운을 두려는 것이다."""
+    from backend.show_acts import ShowStep
+
+    session, _audio, sent, driver = _program_session((ShowStep("act", "yacht_score"),))
+    await session.handle_client_message({"input_type": "CONTROL_PROGRAM", "data": {"program": "t"}})
+    await _settle()
+    assert session._voice_id is None and session._voice_rest is None
+
+
+@pytest.mark.asyncio
+async def test_정지를_누르면_남은_걸음을_버리고_음악을_끈다() -> None:
+    from backend.show_acts import ShowStep
+
+    session, _audio, sent, _ = _program_session(
+        (
+            ShowStep("bgm", "yacht_walk"),
+            ShowStep("wait", ms=60_000),
+            ShowStep("act", "yacht_score"),
+        )
+    )
+    await session.handle_client_message({"input_type": "CONTROL_PROGRAM", "data": {"program": "t"}})
+    await _settle()
+    await session.handle_client_message({"input_type": "CONTROL_STOP", "data": {}})
+    await _settle()
+
+    assert session._program_task is None
+    bgm = [m for m in sent if m.msg_type == "bgm_play"]
+    assert bgm[0].payload["audio_url"] and not bgm[-1].payload["audio_url"], "음악이 안 꺼졌다"
+    assert not [m for m in sent if m.msg_type in ("sfx_play", "tts_play")], "멈춘 뒤 소리"
+    states = [
+        m["payload"]["state"] for m in session.websocket.sent  # type: ignore[attr-defined]
+        if m["msg_type"] == "cue"
+    ]
+    assert states[-1] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_연출_하나를_직접_누르면_돌던_프로그램이_멈춘다() -> None:
+    from backend.show_acts import ShowStep
+
+    session, _audio, sent, _ = _program_session(
+        (ShowStep("wait", ms=60_000), ShowStep("act", "yacht_upset"))
+    )
+    await session.handle_client_message({"input_type": "CONTROL_PROGRAM", "data": {"program": "t"}})
+    await _settle()
+    await session.handle_client_message(
+        {"input_type": "CONTROL_SHOW", "data": {"act": "yacht_score"}}
+    )
+    await _settle()
+    assert session._program_task is None
+    assert [m.payload.get("name") for m in sent if m.msg_type == "sfx_play"] == ["score_normal"]
+
+
+def test_프로그램이_쓰는_연출과_배경음이_전부_실재한다() -> None:
+    """이름 하나가 틀리면 그 걸음만 조용히 빠지고, 그걸 발표장에서 알게 된다."""
+    from audio.catalog import BGM_REGISTRY
+    from backend.show_acts import build_show_programs
+
+    acts = {a.id for a in build_show_acts(15)}
+    for program in build_show_programs():
+        for step in program.steps:
+            if step.kind == "act":
+                assert step.ref in acts, f"{program.id}: 없는 연출 {step.ref}"
+                if step.bgm:
+                    assert step.bgm in BGM_REGISTRY, f"{program.id}: 없는 배경음 {step.bgm}"
+            elif step.kind == "bgm":
+                assert step.ref in BGM_REGISTRY, f"{program.id}: 없는 배경음 {step.ref}"
+            else:
+                assert step.kind in ("wait", "bgm_stop", "rest"), step.kind

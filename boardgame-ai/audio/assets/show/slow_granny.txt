@@ -1,0 +1,18 @@
+{
+  "lines": [
+    "tempo.hurry"
+  ],
+  "persona": "granny",
+  "source": "cache-assembled",
+  "text": "시간 얼마 안 남았다 이눔아.",
+  "voice": {
+    "emotion": null,
+    "emotion_intensity": null,
+    "language_code": "ko-KR",
+    "model": null,
+    "name": "tc_61c2f70c343884babeed840b",
+    "pitch": 0.0,
+    "provider": "typecast",
+    "speaking_rate": 1.05
+  }
+}

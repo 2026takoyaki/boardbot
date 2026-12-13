@@ -22,9 +22,19 @@ from bulb.driver.base import (
 )
 from bulb.driver.mock import MockDriver
 from bulb.driver.multi import MultiDriver
-from bulb.scenes import CONTROL_CUES, FINALE_FANFARE, GOLD_BURST, NEUTRAL_SCENE
+from bulb.scenes import (
+    CONTROL_CUES,
+    FINALE_FANFARE,
+    GOLD_BURST,
+    HEARTBEAT,
+    NEUTRAL_SCENE,
+    VOTE_COUNT,
+    WARN_FLASH,
+)
 
-_ALL_SEQUENCE_CUES = [*CONTROL_CUES.values(), GOLD_BURST, FINALE_FANFARE]
+_ALL_SEQUENCE_CUES = [
+    *CONTROL_CUES.values(), GOLD_BURST, FINALE_FANFARE, WARN_FLASH, HEARTBEAT, VOTE_COUNT,
+]
 
 
 # ── 흐름 접기 ────────────────────────────────────────────────────────────────

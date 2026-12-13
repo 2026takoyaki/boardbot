@@ -606,6 +606,79 @@ FINALE_FANFARE = ControlCue(
 )
 
 
+# ── 발표용 — 실제 게임에는 없는 조명 ─────────────────────────────────────────
+#
+# 아래 셋은 게임이 쓰지 않는다. 게임에서 규칙 위반·재촉에는 조명 큐가 없고
+# (요트 구간은 백색 인식 조명이 유지되어야 한다), 투표 카운트다운은 색이
+# 서 있기만 한다. 밝은 발표장에서는 **움직이는 빛만 보이므로** 따로 둔다.
+
+_WARN_RED = (255, 30, 20)
+# 발표용 투표 색. 게임의 투표는 색온도 2000K 백색이다(손 인식 때문 — 위
+# VOTE_KELVIN 주석). 발표에서는 인식이 없고, 밝은 곳에서 2000K는 새벽빛(3000K)과
+# 구분이 안 된다. 그래서 여기서만 원색을 쓴다.
+SHOW_VOTE_RED: RGB = (255, 70, 35)
+
+
+def _warn_hold() -> tuple[SequenceStep, ...]:
+    """붉게 한 번, 길게. 경고음과 같은 순간에 켜진다.
+
+    재촉(아래 심장박동)과 색이 같아서 **모양으로** 가른다 — 이쪽은 한 번 길게,
+    저쪽은 짧게 여러 번.
+    """
+    return (_step(_WARN_RED, 1300, 100, 80),)
+
+
+def _heartbeat(beats: int = 3) -> tuple[SequenceStep, ...]:
+    """붉은 심장박동. 쿵-쿵, 쉬고, 쿵-쿵.
+
+    누가 진행하든 같다. 시간이 모자라다는 것은 시스템이 아는 사실이고, 진행자
+    성격은 그걸 **어떻게 말하느냐**만 바꾼다 — 조명까지 성격을 타면 같은 상황이
+    다른 상황으로 보인다.
+
+    **밝기는 건드리지 않고 색만 바꾼다.** 박동 사이를 어둡게 내렸더니(25%)
+    실물에서 "붉어진다"보다 "어두워진다"가 먼저 보였다 — 백색에서 곧바로 어두운
+    빨강으로 떨어지기 때문이다. 백색 ↔ 빨강을 같은 밝기로 오가면 박동만 남는다.
+    """
+    beat = (
+        _step(_WARN_RED, 90, 100, 50),
+        _step(NEUTRAL_WHITE, 120, 100, 60),
+        _step(_WARN_RED, 90, 100, 50),
+        _step(NEUTRAL_WHITE, 530, 100, 60),
+    )
+    return beat * beats
+
+
+def _vote_count() -> tuple[SequenceStep, ...]:
+    """1초에 한 번씩 다섯 번 뛰고, "투표 종료"에 꺼진다.
+
+    박자는 발표용 음원(audio/assets/show/ww_count.wav)과 같다 — 숫자 하나가
+    정확히 1초다. 둘 중 하나를 고치면 다른 하나도 고쳐야 한다.
+
+    끝은 축하가 아니라 **닫힘**이다. 손을 든 채로 불이 꺼져야 "이제 못 바꾼다"가
+    된다. 흐름 안에서는 밝기를 1까지만 내릴 수 있어서(전구 제약) 거의 끄고,
+    완전히 끄는 것은 이 큐가 돌아갈 Scene이 한다 — 그래서 이 큐를 쓰는 연출은
+    바탕을 암전으로 둔다(backend/show_acts.py의 ww_count).
+    """
+    out: list[SequenceStep] = []
+    for _ in range(5):
+        out.extend(_note(SHOW_VOTE_RED, 1000))
+    return (*out, _step(SHOW_VOTE_RED, 300, 1, 220))
+
+
+WARN_FLASH = ControlCue(
+    name="warn_flash", label="경고", steps=(), brightness=100, sfx="warn",
+    fall_ms=600, flow=_warn_hold(),
+)
+HEARTBEAT = ControlCue(
+    name="heartbeat", label="재촉", steps=(), brightness=100, sfx="",
+    fall_ms=600, flow=_heartbeat(),
+)
+VOTE_COUNT = ControlCue(
+    name="vote_count", label="투표 카운트다운", steps=(), brightness=100, sfx="",
+    fall_ms=300, flow=_vote_count(),
+)
+
+
 def build_control_cue_map() -> dict[str, ControlCue]:
     return dict(CONTROL_CUES)
 
