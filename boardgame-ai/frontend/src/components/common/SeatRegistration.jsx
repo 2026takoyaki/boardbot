@@ -4,6 +4,7 @@ import {
 } from './Icons'
 import PersonaPicker from './PersonaPicker'
 import SettingsMenu from './SettingsMenu'
+import AdminGate from './AdminGate'
 import TableVisualization from './TableVisualization'
 import HandRegistrationModal, { RANDOM_NICKNAMES } from './HandRegistrationModal'
 import { colorForPlayerId } from './seatColors'
@@ -30,8 +31,11 @@ export default function SeatRegistration({
   onChangeDirection,
   send,
   onStart,
+  onAdmin,            // 비밀번호를 통과했을 때만 불린다
 }) {
   const [editingId, setEditingId] = useState(null)
+  // 카메라가 안 붙어 등록을 못 끝내도 발표 연출은 띄울 수 있어야 한다.
+  const [askAdmin, setAskAdmin] = useState(false)
   const [activeId, setActiveId] = useState(null)
 
   // backend players → UI players (id, name, position, color)
@@ -127,9 +131,20 @@ export default function SeatRegistration({
           {!connected && <span className="cam-sub">{cameraLabel.sub}</span>}
           {/* 로비·게임 화면과 같은 자리, 같은 메뉴. 소리를 줄이는 방법이
               화면마다 다르면 그때마다 다시 찾게 된다. */}
-          <SettingsMenu send={send} connected={connected} />
+          <SettingsMenu
+            send={send}
+            connected={connected}
+            onAdmin={onAdmin ? () => setAskAdmin(true) : undefined}
+          />
         </div>
       </div>
+
+      {askAdmin && (
+        <AdminGate
+          onPass={() => { setAskAdmin(false); onAdmin() }}
+          onCancel={() => setAskAdmin(false)}
+        />
+      )}
 
       <div className="reg-page-hd">
         <h1 className="reg-title">플레이어 등록</h1>

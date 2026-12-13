@@ -26,6 +26,8 @@ const WEREWOLF_PHASES = new Set([
 
 export default function App() {
   const [page, setPage] = useState('seat')
+  // 관리자 콘솔에서 나가면 들어왔던 화면(좌석 등록 / 게임 로비)으로 돌아간다.
+  const [adminReturnPage, setAdminReturnPage] = useState('lobby')
   const [gameKey, setGameKey] = useState(0)
   const [isPracticeMode, setIsPracticeMode] = useState(false)
   const [yachtTutorialMode, setYachtTutorialMode] = useState(false)
@@ -138,8 +140,9 @@ export default function App() {
   //
   // 컨트롤 세션과 같은 소켓을 쓰므로 백엔드에는 'control'로 알린다. 조명 복구
   // 경로가 그쪽 하나뿐이라, 다른 이름으로 들어가면 나갈 때 방이 안 돌아온다.
-  const goAdmin = () => {
+  const goAdmin = (from) => {
     send('select_game', { game_type: 'control' })
+    setAdminReturnPage(from)
     setPage('admin')
   }
 
@@ -211,6 +214,7 @@ export default function App() {
         onChangeDirection={setDirection}
         send={send}
         onStart={goLobby}
+        onAdmin={() => goAdmin('seat')}
       />
     )
   } else if (page === 'lobby') {
@@ -221,7 +225,7 @@ export default function App() {
         send={send}
         onBack={() => setPage('seat')}
         onSelectGame={handleSelectGame}
-        onAdmin={goAdmin}
+        onAdmin={() => goAdmin('lobby')}
       />
     )
   } else if (page === 'countdown' && pendingGame && orderedPlayersAtStart) {
@@ -251,7 +255,7 @@ export default function App() {
       />
     )
   } else if (page === 'admin') {
-    pageEl = <AdminConsole onExit={() => setPage('lobby')} />
+    pageEl = <AdminConsole onExit={() => setPage(adminReturnPage)} />
   } else if (page === 'werewolf') {
     const playersForGame = orderedPlayersAtStart ?? registeredPlayers
     pageEl = (
