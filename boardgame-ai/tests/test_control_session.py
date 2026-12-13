@@ -638,7 +638,9 @@ async def test_접속하면_프로그램_목록과_대본을_알려준다() -> N
         assert all(a["has_voice"] for a in p["acts"]), f"{p['id']}: 음원이 빠졌다"
     # 밤은 눈을 감기고, 늑대를 깨우고, 아침을 연다.
     assert [a["id"] for a in programs["night"]["acts"]] == [
-        "ww_night", "ww_werewolf", "ww_morning",
+        "ww_night",
+        "ww_werewolf",
+        "ww_morning",
     ]
     # 시간 끌기는 같은 상황을 진행자만 바꿔 두 번 보여준다.
     assert [a["persona"] for a in programs["slow"]["acts"]] == ["욕쟁이 할머니", "충청도 아저씨"]
@@ -698,7 +700,8 @@ async def test_프로그램은_연출을_순서대로_잇고_목소리를_기다
     assert names == ["score_normal"], names
 
     cues = lambda: [  # noqa: E731
-        m["payload"] for m in session.websocket.sent  # type: ignore[attr-defined]
+        m["payload"]
+        for m in session.websocket.sent  # type: ignore[attr-defined]
         if m["msg_type"] == "cue" and m["payload"].get("cue") == "show_program"
     ]
     await _ack_everything(session, sent, lambda: any(c["state"] == "done" for c in cues()))
@@ -740,7 +743,8 @@ async def test_정지를_누르면_남은_걸음을_버리고_음악을_끈다()
     assert bgm[0].payload["audio_url"] and not bgm[-1].payload["audio_url"], "음악이 안 꺼졌다"
     assert not [m for m in sent if m.msg_type in ("sfx_play", "tts_play")], "멈춘 뒤 소리"
     states = [
-        m["payload"]["state"] for m in session.websocket.sent  # type: ignore[attr-defined]
+        m["payload"]["state"]
+        for m in session.websocket.sent  # type: ignore[attr-defined]
         if m["msg_type"] == "cue"
     ]
     assert states[-1] == "stopped"

@@ -33,7 +33,12 @@ from bulb.scenes import (
 )
 
 _ALL_SEQUENCE_CUES = [
-    *CONTROL_CUES.values(), GOLD_BURST, FINALE_FANFARE, WARN_FLASH, HEARTBEAT, VOTE_COUNT,
+    *CONTROL_CUES.values(),
+    GOLD_BURST,
+    FINALE_FANFARE,
+    WARN_FLASH,
+    HEARTBEAT,
+    VOTE_COUNT,
 ]
 
 

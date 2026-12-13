@@ -90,8 +90,10 @@ def _dice_hints():
 
     centers = [(1050, 560), (1250, 600), (1100, 820), (1300, 860)]  # 킵존 것은 YOLO가 못 본다
     return [
-        YoloDet(cls_name="dice", bbox=BBox((x - 30) / W, (y - 30) / H, (x + 30) / W, (y + 30) / H,
-                                           0.6, "dice"))
+        YoloDet(
+            cls_name="dice",
+            bbox=BBox((x - 30) / W, (y - 30) / H, (x + 30) / W, (y + 30) / H, 0.6, "dice"),
+        )
         for x, y in centers
     ]
 
