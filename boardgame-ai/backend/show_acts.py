@@ -38,8 +38,15 @@ from agents.personas import get_persona
 from audio.catalog import show_voice_path, show_voice_url
 from bulb.config import LightConfig
 from bulb.scenes import (
+    BLACKOUT_SCENE,
+    FINALE_FANFARE,
+    GOLD_BURST,
+    HEARTBEAT,
     NEUTRAL_SCENE,
     SHOW_REST_SCENE,
+    SHOW_VOTE_RED,
+    VOTE_COUNT,
+    WARN_FLASH,
     YACHT_CUES,
     Scene,
     ShowLight,
@@ -71,8 +78,9 @@ _VOICE_OVERLAP_MS = 500
 _NIGHT_DARK_MS = 1000
 
 # 밤 색이 차오르는 시간. 게임보다 느리게 잡는다 — 게임에서는 진행이 밀리면
-# 안 되지만 발표에서는 이 차오름 자체가 보여줄 것이다.
-_NIGHT_RISE_MS = 2200
+# 안 되지만 발표에서는 이 차오름 자체가 보여줄 것이다. 2.2초로는 "솨아악"
+# 차오르는 느낌이 안 난다는 판정을 받아 늘렸다(2026-11-11).
+_NIGHT_RISE_MS = 4500
 
 
 def _night_show(scene: Scene) -> Scene:
@@ -213,6 +221,93 @@ def build_show_acts(night_brightness: int | None = None) -> tuple[ShowAct, ...]:
             sfx="seer_chime",
             light=night(WerewolfPhase.NIGHT_SEER),
         ),
+        # ── 늑대인간 · 한 판의 뼈대 ──
+        # 밤에 들어가고, 아침이 오고, 투표한다. 위의 역할 기상과 이으면 게임 한
+        # 판이 통째로 된다(아래 프로그램). 문장은 전부 실제 게임의 진행 멘트이고
+        # 음원도 게임이 미리 합성해 둔 것을 그대로 옮겼다 — 새로 지은 말이 없다.
+        ShowAct(
+            id="ww_night",
+            label="밤이 됩니다",
+            hint="방이 천천히 꺼진다",
+            persona_id="basic",
+            text="밤이 되었습니다. 모두 눈을 감아주세요.",
+            sfx="",
+            # 말하는 동안 꺼진다. 게임의 밤 시작(2초)보다 길게 잡는다 — "눈을
+            # 감아주세요"가 끝날 때 방도 다 꺼져 있어야 한다.
+            light=ShowLight(scene=replace(BLACKOUT_SCENE, name="show_night", transition_ms=3200)),
+        ),
+        ShowAct(
+            id="ww_morning",
+            label="아침이 밝습니다",
+            hint="어둠에서 따뜻한 빛이 차오른다",
+            persona_id="basic",
+            text="아침이 밝았습니다. 모두 눈을 뜨세요.",
+            sfx="",
+            light=ShowLight(scene=night_scenes[WerewolfPhase.DAY_DISCUSSION.value]),
+        ),
+        ShowAct(
+            id="ww_vote",
+            label="투표 안내",
+            hint="방이 붉게 선다 (색은 발표용)",
+            persona_id="basic",
+            text="5초 안에 투표할 사람을 지목하세요. 도중에 바꿔도 됩니다.",
+            sfx="",
+            # 게임의 투표색(2000K 백색)을 쓰지 않는다. 그건 손 인식을 위한 색이고
+            # 밝은 발표장에서는 새벽빛과 구분이 안 된다(bulb/scenes.py SHOW_VOTE_RED).
+            light=ShowLight(scene=Scene("show_vote", SHOW_VOTE_RED, 70, 1500)),
+        ),
+        ShowAct(
+            id="ww_count",
+            label="카운트다운",
+            hint="1초마다 빛이 뛴다 · 투표 종료에 꺼진다 (조명은 발표용)",
+            persona_id="basic",
+            # 숫자 하나가 정확히 1초다. 음원을 그렇게 조립했고 조명도 같은 박자다
+            # (bulb/scenes.py의 VOTE_COUNT).
+            text="오, 사, 삼, 이, 일. 투표 종료!",
+            sfx="",
+            light=ShowLight(
+                # 바탕이 암전이다. 세는 동안의 붉은빛은 큐가 직접 들고 있고,
+                # 큐가 끝나면 바탕으로 돌아가므로 "투표 종료"에 불이 꺼진다.
+                scene=replace(BLACKOUT_SCENE, name="show_vote_end", transition_ms=0),
+                sequence=VOTE_COUNT,
+                rest=SHOW_REST_SCENE,
+            ),
+        ),
+        # ── 어느 게임에나 있는 순간 ──
+        # 차례를 어기는 사람, 시간을 끄는 사람. 게임을 몰라도 아는 장면이다.
+        # 문장은 규칙·템포 에이전트가 실제로 하는 말이고(agents/tools/persona_lines),
+        # **조명만 발표용이다** — 게임에서는 이 순간에 조명이 움직이지 않는다.
+        ShowAct(
+            id="rule_break",
+            label="끼어들기 제지",
+            hint="차례가 아닌 사람이 손을 댔을 때 · 경고음과 함께 붉게 한 번 (조명은 발표용)",
+            persona_id="angry",
+            text="지금은 다른 플레이어 차례잖아. 괜히 끼어들지 마.",
+            sfx="warn",
+            light=ShowLight(scene=NEUTRAL_SCENE, sequence=WARN_FLASH),
+            # 경고음이 짧다(0.5초 남짓). 기본값만큼 당기면 소리가 통째로 겹친다.
+            voice_overlap_ms=120,
+        ),
+        ShowAct(
+            id="slow_granny",
+            label="재촉 · 할머니",
+            hint="한 사람이 시간을 끌 때 · 붉은 심장박동 (조명은 발표용)",
+            persona_id="granny",
+            text="시간 얼마 안 남았다 이눔아.",
+            sfx="",
+            light=ShowLight(scene=NEUTRAL_SCENE, sequence=HEARTBEAT),
+        ),
+        ShowAct(
+            id="slow_chung",
+            label="재촉 · 충청도",
+            # 조명은 할머니 때와 **같다**. 시간이 모자란 것은 같은 사실이고,
+            # 성격이 바꾸는 것은 말뿐이다.
+            hint="같은 상황 같은 조명, 진행자만 다르다 (조명은 발표용)",
+            persona_id="chungcheong",
+            text="뭘 그리 서두르셔유. 천천히 햐유~",
+            sfx="",
+            light=ShowLight(scene=NEUTRAL_SCENE, sequence=HEARTBEAT),
+        ),
         # ── 요트 ──
         # 요트는 **지나가는 순간**이다. 이 전구가 곧 주사위 인식 조명이라 바탕이
         # 항상 백색이고, 연출은 그 위에 잠깐 얹혔다 스스로 돌아온다. 콘솔의
@@ -243,6 +338,24 @@ def build_show_acts(night_brightness: int | None = None) -> tuple[ShowAct, ...]:
                 cue=YACHT_CUES["yacht_turn_transition_lead_change"],
             ),
         ),
+        # ── 요트 · 발표용 확장 ──
+        # **실제 게임에는 없는 연출이다.** 게임의 요트 확정 큐는 금빛 한 번이다
+        # (yacht_turn_transition_highlight) — 이 전구가 주사위 인식 조명이라
+        # 게임 중에는 6초씩 방을 물들일 수 없다. 발표장에서는 그 제약이 없고,
+        # 백색 위의 금빛 한 번은 무대에서 거의 안 보여서 따로 둔다.
+        #
+        # 반짝임은 전구가 스스로 돈다(color flow). 명령 두 개로 끝나서 분당
+        # 명령 제한에 걸리지 않는다.
+        ShowAct(
+            id="yacht_legend",
+            label="요트! 50점",
+            hint="다섯 개가 전부 같은 눈 · 금빛으로 엇갈려 반짝 (발표용)",
+            persona_id="shagal",
+            delivery=DELIVERY_EXCITED,
+            text="샤갈! 요트! 주사위 다섯 개가 전부 6입니다. 50점, 이게 되네요!",
+            sfx="hand_legendary",
+            light=ShowLight(scene=NEUTRAL_SCENE, sequence=GOLD_BURST),
+        ),
         # ── 전략 에이전트 ──
         # 조명이 움직이지 않는 유일한 버튼이다. 실제 게임에서도 전략 조언에는
         # 조명 큐가 없다 — 굴림 결과를 보고 얹는 말이라 사건이 아니고, 요트
@@ -269,5 +382,158 @@ def build_show_acts(night_brightness: int | None = None) -> tuple[ShowAct, ...]:
             ),
             sfx="dice_recognized",
             light=ShowLight(scene=NEUTRAL_SCENE),
+        ),
+        # ── 마무리 ──
+        # 발표의 마지막 버튼. 게임 종료음 박자에 맞춰 두 전구가 다른 색으로 터진다.
+        # 이것도 실제 게임에는 없다 — 게임 종료 큐는 금빛 한 번이다.
+        ShowAct(
+            id="finale",
+            label="피날레",
+            hint="발표 마무리 · 효과음 박자에 맞춰 빛이 터진다 (발표용)",
+            persona_id="basic",
+            text="오늘 함께해 주셔서 감사합니다. 즐거운 게임 되세요!",
+            sfx="game_end",
+            light=ShowLight(scene=NEUTRAL_SCENE, sequence=FINALE_FANFARE),
+        ),
+    )
+
+
+# ── 프로그램 — 연출 여러 개를 버튼 하나로 ─────────────────────────────────────
+#
+# 연출 버튼은 순간 하나씩이다. 발표에서 그걸 하나씩 누르면 누르는 사이가 비고,
+# 관객 눈에는 "발표자가 효과음을 트는 것"으로 보인다. 프로그램은 그 순간들을
+# 한 호흡으로 잇고, 사이를 배경음으로 채운다.
+#
+# 배경음이 연출의 일부다. 밝은 발표장에서는 조명이 방을 물들이지 못하므로
+# 분위기의 낙차를 소리가 만들어야 한다 — 요트 테마가 흐르다 **뚝 끊기는
+# 순간**이 밤의 시작이다. 영상에서 쓴 것과 같은 수다.
+#
+# 새 음원은 없다. 전부 위의 ShowAct와 이미 있는 BGM을 그대로 쓴다.
+
+
+@dataclass(frozen=True)
+class ShowStep:
+    """프로그램의 한 걸음.
+
+    kind:
+      act       연출 하나 (ref = ShowAct.id). 목소리가 끝날 때까지 기다린다
+      bgm       배경음 시작/교체 (ref = BGM_REGISTRY 키)
+      bgm_stop  배경음 정지. ms > 0 이면 그 시간에 걸쳐 줄인 뒤 끈다
+      wait      쉼 (ms)
+      rest      조명을 콘솔 바탕(백색)으로
+    """
+
+    kind: str
+    ref: str = ""
+    ms: int = 0
+    gain_db: float = -12.0
+    # act 전용. 소리가 들어오는 순간(암전이 끝나는 지점)에 함께 시작할 배경음.
+    # 따로 bgm 걸음으로 두면 암전 길이를 바꿨을 때 음악만 옛 타이밍에 남는다.
+    bgm: str = ""
+    # act 전용. 목소리가 끝난 뒤 그 색에 머무는 시간. 말이 끝나자마자 불이
+    # 켜지면 여운이 없다.
+    hold_ms: int = 0
+
+
+@dataclass(frozen=True)
+class ShowProgram:
+    id: str
+    label: str
+    hint: str
+    # 누르기 **전에** 발표자가 할 말. 게임을 모르는 사람에게 이 순간이 무엇인지
+    # 알려주는 한 줄이다. 콘솔 카드에 대본으로 찍힌다.
+    setup: str
+    steps: tuple[ShowStep, ...]
+
+    def act_ids(self) -> list[str]:
+        return [s.ref for s in self.steps if s.kind == "act"]
+
+    def duration_ms(self, acts: dict[str, ShowAct]) -> int:
+        """대략의 전체 길이. 화면 표시와 잠금 안전망에만 쓴다."""
+        total = 0
+        for step in self.steps:
+            if step.kind == "act" and step.ref in acts:
+                total += acts[step.ref].duration_ms() + step.hold_ms
+            elif step.kind in ("wait", "bgm_stop"):
+                total += step.ms
+        return total
+
+
+# 배경음 크기. 낮게 잡는다 — 발표장에서는 노트북 스피커 소리를 마이크로 받는데,
+# 그 경로에서는 음악과 말이 한 덩어리로 뭉개진다. 말이 먼저 들려야 한다.
+# 현장에서 음악이 안 들리면 이 값 하나만 올리면 된다(0에 가까울수록 크다).
+_BED_DB = -17.0
+
+
+def build_show_programs() -> tuple[ShowProgram, ...]:
+    """발표에서 누르는 버튼. 순서대로 누르면 한 편이 된다.
+
+    앞의 둘은 **어느 게임에나 있는 순간**이다 — 차례를 어기는 사람, 시간을 끄는
+    사람. 게임을 모르는 사람도 아는 장면이라 여기서 웃음이 나온다. 밝은 음악이
+    이때부터 깔린다.
+
+    뒤의 둘은 늑대인간 한 판이고, **관객이 플레이어다.** 눈을 감으라면 감고,
+    가리키라면 가리킨다. 밝은 발표장에서 조명은 방을 물들이지 못하지만, 눈을
+    감은 사람에게는 소리가 전부다 — 음악이 끊기고 늑대가 운다. 눈을 뜨면
+    따뜻한 빛이 와 있다.
+    """
+    return (
+        ShowProgram(
+            id="rule",
+            label="① 끼어들기",
+            hint="경고음과 함께 붉게 한 번",
+            setup="게임을 하다 보면, 자기 차례가 아닌데 손이 먼저 나가는 사람이 꼭 있습니다.",
+            steps=(
+                ShowStep("bgm", "yacht_walk", gain_db=_BED_DB),
+                ShowStep("wait", ms=1200),
+                ShowStep("act", "rule_break"),
+            ),
+        ),
+        ShowProgram(
+            id="slow",
+            label="② 시간 끌기",
+            hint="같은 상황, 진행자만 바꿔서 두 번",
+            setup="한참을 고민하는 사람도 있죠. 진행자 성격에 따라 반응이 다릅니다.",
+            steps=(
+                # ①을 건너뛰고 눌러도 음악이 깔리게 한다. 이미 나오고 있으면
+                # 화면이 같은 곡을 다시 틀지 않는다.
+                ShowStep("bgm", "yacht_walk", gain_db=_BED_DB),
+                ShowStep("act", "slow_granny"),
+                ShowStep("wait", ms=700),
+                ShowStep("act", "slow_chung"),
+            ),
+        ),
+        ShowProgram(
+            id="night",
+            label="③ 밤",
+            hint="음악이 끊기고 · 암전 → 늑대 울음 → 아침",
+            setup=(
+                "이번엔 마피아 게임입니다. 지금부터 여러분이 플레이어입니다. "
+                "눈을 감으라고 하면, 실제로 감아주세요."
+            ),
+            steps=(
+                # 음악을 줄이지 않고 **끊는다**. 이 낙차가 밤의 시작이다.
+                ShowStep("bgm_stop"),
+                ShowStep("act", "ww_night", hold_ms=600),
+                ShowStep("act", "ww_werewolf", bgm="werewolf_night", gain_db=_BED_DB, hold_ms=1200),
+                ShowStep("act", "ww_morning", bgm="werewolf_day", gain_db=_BED_DB),
+            ),
+        ),
+        ShowProgram(
+            id="vote",
+            label="④ 투표",
+            hint="다섯을 세는 동안 빛이 뛴다 · 끝나면 꺼진다",
+            setup=(
+                "밤사이 저희 중 한 명이 늑대인간이 됐습니다. 카운트다운이 끝나기 전에, "
+                "범인 같은 사람을 손으로 가리켜 주세요."
+            ),
+            steps=(
+                ShowStep("act", "ww_vote"),
+                # 세는 동안은 음악이 없다. 숫자와 빛만 남는다.
+                ShowStep("bgm_stop"),
+                # 끝나면 꺼진 채로 잠깐 둔다. 곧바로 밝아지면 닫힌 느낌이 없다.
+                ShowStep("act", "ww_count", hold_ms=1200),
+                ShowStep("rest"),
+            ),
         ),
     )

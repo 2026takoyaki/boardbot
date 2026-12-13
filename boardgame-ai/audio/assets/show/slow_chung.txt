@@ -1,0 +1,18 @@
+{
+  "lines": [
+    "tempo.hurry"
+  ],
+  "persona": "chungcheong",
+  "source": "cache-assembled",
+  "text": "뭘 그리 서두르셔유. 천천히 햐유~",
+  "voice": {
+    "emotion": null,
+    "emotion_intensity": null,
+    "language_code": "ko-KR",
+    "model": null,
+    "name": "tc_6059dad0b83880769a50502f",
+    "pitch": 0.0,
+    "provider": "typecast",
+    "speaking_rate": 0.9
+  }
+}

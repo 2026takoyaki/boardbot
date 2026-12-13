@@ -1,0 +1,18 @@
+{
+  "lines": [
+    "werewolf.vote_intro"
+  ],
+  "persona": "basic",
+  "source": "cache-assembled",
+  "text": "5초 안에 투표할 사람을 지목하세요. 도중에 바꿔도 됩니다.",
+  "voice": {
+    "emotion": null,
+    "emotion_intensity": null,
+    "language_code": "ko-KR",
+    "model": null,
+    "name": "tc_677628030c63239147ab40c6",
+    "pitch": 0.0,
+    "provider": "typecast",
+    "speaking_rate": 1.05
+  }
+}

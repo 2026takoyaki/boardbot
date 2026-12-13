@@ -1,0 +1,23 @@
+{
+  "lines": [
+    "werewolf.vote_count_5",
+    "werewolf.vote_count_4",
+    "werewolf.vote_count_3",
+    "werewolf.vote_count_2",
+    "werewolf.vote_count_1",
+    "werewolf.vote_count_0"
+  ],
+  "persona": "basic",
+  "source": "cache-assembled-grid-1s",
+  "text": "오, 사, 삼, 이, 일. 투표 종료!",
+  "voice": {
+    "emotion": null,
+    "emotion_intensity": null,
+    "language_code": "ko-KR",
+    "model": null,
+    "name": "tc_677628030c63239147ab40c6",
+    "pitch": 0.0,
+    "provider": "typecast",
+    "speaking_rate": 1.05
+  }
+}

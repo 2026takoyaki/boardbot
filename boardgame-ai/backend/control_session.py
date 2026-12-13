@@ -32,8 +32,16 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from audio.catalog import SFX_REGISTRY
 from audio.manager import AudioManager
-from backend.show_acts import ShowAct, build_show_acts
+from backend.show_acts import (
+    ShowAct,
+    ShowProgram,
+    ShowStep,
+    build_show_acts,
+    build_show_programs,
+)
+from bulb import reconnect as reconnect_light
 from bulb.controller import LightController
 from bulb.scenes import CONTROL_CUES, NEUTRAL_SCENE, SHOW_REST_SCENE, Scene
 from core.constants import MsgType
@@ -71,6 +79,7 @@ class ControlSession:
         audio_manager: AudioManager | None = None,
         light_controller: LightController | None = None,
         show_acts: Iterable[ShowAct] | None = None,
+        show_programs: Iterable[ShowProgram] | None = None,
     ) -> None:
         self.websocket = websocket
         self._audio = audio_manager
@@ -86,6 +95,15 @@ class ControlSession:
         self._voice_id: str | None = None
         self._voice_rest: Scene | None = None
         self._show_task: asyncio.Task[None] | None = None
+        # 프로그램 — 연출 여러 개를 버튼 하나로 잇는다(backend/show_acts.py).
+        self._programs: dict[str, ShowProgram] = {
+            p.id: p
+            for p in (show_programs if show_programs is not None else build_show_programs())
+        }
+        self._program_task: asyncio.Task[None] | None = None
+        # 프로그램이 지금 기다리는 목소리. 재생 완료 통보가 오면 다음 걸음으로 간다.
+        self._program_voice_id: str | None = None
+        self._program_voice_done = asyncio.Event()
         self._send_raw_bound = self._send_raw
         if audio_manager is not None:
             audio_manager.attach_broadcast(
@@ -119,14 +137,45 @@ class ControlSession:
                             "text": a.text,
                             "persona": a.persona_name,
                             "duration_ms": a.duration_ms(),
+                            # 조명이 제자리에 설 때까지. 화면은 말과 이것이
+                            # 둘 다 끝나야 버튼을 푼다(피날레는 무지개가 더 길다).
+                            "light_ms": a.light_ms,
                             # 효과음 끝나기 이만큼 전에 목소리를 부른다.
                             # 겹치는 일은 화면이 한다 — 아래 _play_show 참고.
                             "voice_overlap_ms": a.voice_overlap_ms,
                             # 음원이 아직 없으면 조명과 자막만 나간다. 화면이
                             # 그 사실을 표시할 수 있게 알려준다.
                             "has_voice": a.voice_path.exists(),
+                            # 화면이 미리 받아 둘 음원. 누를 때 받으면 조명보다
+                            # 소리가 그만큼(핫스팟에서 수백 ms) 늦게 난다.
+                            "voice_url": a.voice_url if a.voice_path.exists() else "",
+                            "sfx_url": SFX_REGISTRY.get(a.sfx, "") if a.sfx else "",
                         }
                         for a in self._acts.values()
+                    ],
+                    # 프로그램. 대본(setup)과 그 안에서 나갈 대사를 함께 보낸다 —
+                    # 발표자는 누르기 전에 무엇이 얼마나 나갈지 알아야 한다.
+                    "programs": [
+                        {
+                            "id": p.id,
+                            "label": p.label,
+                            "hint": p.hint,
+                            "setup": p.setup,
+                            "duration_ms": p.duration_ms(self._acts),
+                            "acts": [
+                                {
+                                    "id": a.id,
+                                    "label": a.label,
+                                    "persona": a.persona_name,
+                                    "text": a.text,
+                                    "has_sfx": bool(a.sfx),
+                                    "voice_overlap_ms": a.voice_overlap_ms,
+                                    "has_voice": a.voice_path.exists(),
+                                }
+                                for a in (self._acts[i] for i in p.act_ids() if i in self._acts)
+                            ],
+                        }
+                        for p in self._programs.values()
                     ],
                     "default_light": {
                         "color": list(NEUTRAL_SCENE.color),
@@ -160,12 +209,51 @@ class ControlSession:
             return
 
         if input_type == "CONTROL_SHOW":
+            # 연출 하나를 직접 눌렀다. 돌던 프로그램은 거기서 멈춘다 — 둘이 같이
+            # 돌면 조명과 소리가 서로를 덮는다.
+            await self._cancel_program()
             await self._play_show(payload)
+            return
+
+        if input_type == "CONTROL_PROGRAM":
+            await self._start_program(payload)
+            return
+
+        if input_type == "CONTROL_STOP":
+            await self._stop_everything()
             return
 
         if input_type == "CONTROL_SHOW_REST":
             self._show_rest(bool(payload.get("dark", False)))
             return
+
+        if input_type == "CONTROL_LIGHT_PROBE":
+            await self.send_light_status()
+            return
+
+    async def send_light_status(self) -> None:
+        """전구를 다시 찾고 몇 개가 붙어 있는지 화면에 알린다.
+
+        발표 직전에 확인하는 자리다. 서버는 조명이 죽어도 멀쩡히 돌아서, 이게
+        없으면 버튼을 눌러 보기 전까지 조명이 죽은 줄 모른다 — 예선이 그랬다.
+        """
+        if self._light is None:
+            status: dict[str, Any] = {
+                "driver": "none", "expected": 0, "active": [], "source": "none", "ok": False,
+            }
+        else:
+            try:
+                status = await reconnect_light(self._light)
+            except Exception:
+                logger.warning("control: 전구 상태 확인 실패", exc_info=True)
+                status = {
+                    "driver": self._light.config.driver,
+                    "expected": len(self._light.config.bulb_ips),
+                    "active": [],
+                    "source": "none",
+                    "ok": False,
+                }
+        await self.send(WSMessage(msg_type=MsgType.LIGHT_STATUS.value, payload=status))
 
     async def restore_light(self) -> None:
         """나갈 때 조명을 원래대로. 서버의 finally가 부른다."""
@@ -175,6 +263,7 @@ class ControlSession:
             self._show_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._show_task
+        await self._cancel_program()
         if self._light is None:
             return
         try:
@@ -292,6 +381,143 @@ class ControlSession:
         self._voice_id = playback_id
         self._voice_rest = act.light.rest
 
+    # ── 프로그램 ─────────────────────────────────────────────────────────────
+
+    async def _start_program(self, payload: dict[str, Any]) -> None:
+        program = self._programs.get(str(payload.get("program", "")))
+        if program is None:
+            return
+        await self._cancel_program()
+        if self._show_task is not None and not self._show_task.done():
+            self._show_task.cancel()
+        self._voice_id = None
+        self._voice_rest = None
+        self._program_task = asyncio.create_task(self._run_program(program))
+
+    async def _cancel_program(self) -> None:
+        task, self._program_task = self._program_task, None
+        self._program_voice_id = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    async def _stop_everything(self) -> None:
+        """정지 버튼. 남은 걸음을 버리고 음악을 끄고 방을 바탕으로 돌린다.
+
+        지금 나가는 목소리 한 줄은 끝까지 간다(끊을 수 없는 항목으로 나갔다).
+        길어야 5초라, 중간에 자르는 것보다 한 줄을 마치게 두는 편이 덜 어색하다.
+        """
+        await self._cancel_program()
+        if self._show_task is not None and not self._show_task.done():
+            self._show_task.cancel()
+        if self._audio is not None:
+            await self._audio.stop_bgm(fade_ms=0)
+            await self._duck(False)
+        self._show_rest(dark=False)
+        await self._notify_program("", "stopped")
+
+    async def _notify_program(self, program_id: str, state: str, **extra: Any) -> None:
+        """화면에 진행 상황을 알린다. 사건이라 cue로 보낸다(상태가 아니다)."""
+        await self.send(
+            WSMessage.make_cue("show_program", {"program": program_id, "state": state, **extra})
+        )
+
+    async def _run_program(self, program: ShowProgram) -> None:
+        await self._notify_program(program.id, "start")
+        try:
+            for step in program.steps:
+                await self._run_step(program, step)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 발표 중이다. 한 걸음이 터져도 방이 엉뚱한 색으로 남으면 안 된다.
+            logger.warning("control: 프로그램 %s 중단", program.id, exc_info=True)
+            self._show_rest(dark=False)
+        await self._notify_program(program.id, "done")
+
+    async def _run_step(self, program: ShowProgram, step: ShowStep) -> None:
+        if step.kind == "wait":
+            await asyncio.sleep(step.ms / 1000)
+        elif step.kind == "bgm":
+            if self._audio is not None:
+                await self._duck(False)
+                await self._audio.play_bgm(step.ref, gain_db=step.gain_db, fade_ms=0)
+        elif step.kind == "bgm_stop":
+            await self._fade_out_bgm(step.ms)
+        elif step.kind == "rest":
+            self._show_rest(dark=False)
+        elif step.kind == "act":
+            act = self._acts.get(step.ref)
+            if act is not None:
+                await self._notify_program(program.id, "act", act=act.id)
+                await self._perform_act(act, step)
+
+    async def _perform_act(self, act: ShowAct, step: ShowStep) -> None:
+        """프로그램 안의 연출 하나. 목소리와 조명이 **둘 다** 끝나야 돌아온다.
+
+        버튼 하나짜리(_play_show)와 다른 점은 둘이다. 끝을 기다린다는 것, 그리고
+        목소리가 끝나도 조명이 스스로 물러나지 않는다는 것 — 물러나는 시점은
+        프로그램이 정한다(여운을 두거나 다음 장면으로 곧장 넘기거나).
+        """
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        if self._light is not None:
+            self._light.play_show(act.light, game="control")
+        if act.audio_delay_ms > 0:
+            await asyncio.sleep(act.audio_delay_ms / 1000)
+        if self._audio is not None:
+            if step.bgm:
+                await self._duck(False)
+                await self._audio.play_bgm(step.bgm, gain_db=step.gain_db, fade_ms=0)
+            self._program_voice_done.clear()
+            sequence_id = f"show_{act.id}_{uuid.uuid4().hex[:6]}"
+            if act.sfx:
+                await self._audio.enqueue_sfx(
+                    act.sfx, sequence_id=sequence_id, seq_index=0, interruptible=False
+                )
+            self._program_voice_id = await self._audio.enqueue_tts(
+                text=act.text,
+                audio_url=act.voice_url,
+                sequence_id=sequence_id,
+                seq_index=1,
+                interruptible=False,
+            )
+            # 통보가 영영 안 오는 경우(탭이 음소거, 음원 없음)에도 멈추지 않는다.
+            limit = (act.duration_ms() + 8000) / 1000
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._program_voice_done.wait(), timeout=limit)
+            self._program_voice_id = None
+        remaining = act.light_ms / 1000 - (loop.time() - started)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        if step.hold_ms > 0:
+            await asyncio.sleep(step.hold_ms / 1000)
+
+    async def _duck(self, on: bool, attenuation_db: float = -12.0) -> None:
+        if self._audio is None:
+            return
+        await self.send(WSMessage.make_bgm_duck(on=on, attenuation_db=attenuation_db))
+
+    async def _fade_out_bgm(self, ms: int) -> None:
+        """배경음을 끈다. ms > 0 이면 그 시간에 걸쳐 줄인 뒤 끈다.
+
+        줄이는 일은 더킹 메시지를 몇 번 보내서 한다. 화면의 재생기는 정지에
+        페이드가 없고(곧바로 멈춘다), 거기에 페이드를 넣으면 게임 쪽 배경음
+        전환까지 건드리게 된다. 여기서만 쓰는 연출이라 여기서 해결한다.
+        """
+        if self._audio is None:
+            return
+        if ms > 0:
+            levels = (-5.0, -10.0, -16.0, -24.0, -34.0)
+            for db in levels:
+                await self._duck(True, db)
+                await asyncio.sleep(ms / 1000 / len(levels))
+        await self._audio.stop_bgm(fade_ms=0)
+        # 더킹을 풀어 둔다. 안 풀면 다음 배경음이 줄어든 채로 시작한다.
+        await self._duck(False)
+
     def _show_rest(self, dark: bool) -> None:
         """콘솔의 바탕으로 되돌린다. dark면 같은 자리에서 불만 끈다.
 
@@ -319,6 +545,9 @@ class ControlSession:
         길이에 달렸다). 실제로 말이 끝난 시점은 태블릿만 아는데, 그걸 이미
         재생 완료 통보로 보내주고 있다. 추측 대신 그 신호를 쓴다.
         """
+        if playback_id == self._program_voice_id:
+            self._program_voice_done.set()
+            return
         if playback_id != self._voice_id:
             return
         rest, self._voice_rest, self._voice_id = self._voice_rest, None, None
