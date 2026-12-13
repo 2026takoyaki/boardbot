@@ -320,6 +320,14 @@ def resolve_source(source: str) -> int | str:
         return source
 
 
+# 라이브 소스에서 프레임이 안 나올 때 기다리는 한도 (0.05s × 600 = 30초).
+FRAME_WAIT_MISSES = 600
+# 카메라 열기 재시도: 장치를 연 뒤 첫 프레임 대기 한도, 재시도 횟수·간격.
+FIRST_FRAME_TIMEOUT_S = 10.0
+OPEN_RETRIES = 5
+OPEN_RETRY_DELAY_S = 2.0
+
+
 class Demo:
     """카메라 read → process(frame) → annotated → imshow/record 루프.
 
@@ -344,16 +352,14 @@ class Demo:
     def run(self, process_fn: Callable[[np.ndarray, int, float], np.ndarray]) -> None:
         http_url = getattr(self.args, "http", None)
         cap = None
+        src: int | str | None = None
         if http_url:
             read_frame = self._make_http_reader(http_url)
             print(f"[demo] HTTP 프레임 소스: {http_url} (카메라 직접 열지 않음)")
         else:
             src = resolve_source(self.args.source)
-            cap = cv2.VideoCapture(src)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.args.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.args.height)
-            if not cap.isOpened():
-                print(f"[demo] 카메라/소스 열기 실패: {src}")
+            cap = self._open_with_retry(src)
+            if cap is None:
                 return
             aw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             ah = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -376,9 +382,21 @@ class Demo:
                 ret, frame = read_frame()
                 if not ret or frame is None:
                     miss += 1
-                    if http_url and miss < 200:
-                        time.sleep(0.05)  # 백엔드 프레임 아직 — 잠깐 대기 후 재시도
+                    # 파일 소스는 끝나면 바로 종료. 라이브 소스는 잠깐 대기 후 재시도.
+                    live = http_url or isinstance(src, int)
+                    if live and miss < FRAME_WAIT_MISSES:
+                        if miss % 20 == 0:
+                            print(f"[demo] 프레임 대기 중… ({miss * 0.05:.0f}s)")
+                        time.sleep(0.05)
                         cv2.waitKey(1)
+                        continue
+                    if cap is not None and isinstance(src, int):
+                        print("[demo] 카메라 끊김 — 다시 연결 시도")
+                        cap.release()
+                        cap = self._open_with_retry(src)
+                        if cap is None:
+                            break
+                        miss = 0
                         continue
                     print("[demo] 프레임 없음 — 종료")
                     break
@@ -417,6 +435,33 @@ class Demo:
             if self._writer is not None:
                 self._writer.release()
             cv2.destroyAllWindows()
+
+    def _open_with_retry(self, src: int | str) -> cv2.VideoCapture | None:
+        """카메라를 열고 첫 프레임이 나올 때까지 재시도. 끝내 실패하면 None."""
+        for attempt in range(1, OPEN_RETRIES + 1):
+            cap = cv2.VideoCapture(src)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.args.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.args.height)
+            if cap.isOpened():
+                deadline = time.time() + FIRST_FRAME_TIMEOUT_S
+                while time.time() < deadline:
+                    ok, _ = cap.read()
+                    if ok:
+                        return cap
+                    time.sleep(0.05)
+                print(
+                    f"[demo] 열렸지만 {FIRST_FRAME_TIMEOUT_S:.0f}초 동안 프레임 없음 "
+                    f"({attempt}/{OPEN_RETRIES})"
+                )
+            else:
+                print(f"[demo] 카메라/소스 열기 실패: {src} ({attempt}/{OPEN_RETRIES})")
+            cap.release()
+            if not isinstance(src, int):
+                return None  # 파일 경로는 재시도해도 소용없음
+            if attempt < OPEN_RETRIES:
+                time.sleep(OPEN_RETRY_DELAY_S)
+        print(f"[demo] 카메라 연결 포기: {src}")
+        return None
 
     @staticmethod
     def _make_http_reader(url: str) -> Callable[[], tuple[bool, "np.ndarray | None"]]:
