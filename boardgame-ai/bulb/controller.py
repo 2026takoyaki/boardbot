@@ -286,11 +286,11 @@ class LightController:
             # 요트 인식이 그대로 깨진다.
             self._last_applied = None
             logger.warning("light: 명령 타임아웃 (rgb=%s brightness=%d)", color, level)
-        except Exception:
+        except Exception as exc:
             self._last_applied = None
             # 전구가 안 붙어 있으면 매 전환마다 같은 트레이스백이 쌓인다.
             # 원인은 한 줄이면 충분하다.
-            logger.warning("light: 명령 실패 (rgb=%s brightness=%d)", color, level)
+            logger.warning("light: 명령 실패 (rgb=%s brightness=%d): %s", color, level, exc)
         return False
 
     def _clamp(self, brightness: int, game: str | None) -> int:
@@ -467,8 +467,8 @@ class LightController:
                 raise
             except TimeoutError:
                 logger.warning("light: 시퀀스 '%s' 타임아웃", cue.name)
-            except Exception:
-                logger.warning("light: 시퀀스 '%s' 실패", cue.name)
+            except Exception as exc:
+                logger.warning("light: 시퀀스 '%s' 실패: %s", cue.name, exc)
         remaining = started + cue.run_ms / 1000 - loop.time()
         if remaining > 0:
             await asyncio.sleep(remaining)

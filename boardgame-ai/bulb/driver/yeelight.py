@@ -15,8 +15,12 @@ python-yeelight은 동기 소켓 라이브러리라 그대로 부르면 이벤�
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import itertools
 import logging
-from collections.abc import Sequence
+import socket
+import threading
+from collections.abc import Callable, Sequence
 
 from bulb.driver.base import (
     KELVIN_MAX,
@@ -47,6 +51,11 @@ logging.getLogger("yeelight.flow").addFilter(_FlowLengthWarningFilter())
 
 _MIN_DURATION_MS = MIN_FLOW_STEP_MS
 
+YEELIGHT_PORT = 55443
+# 소켓 연결·응답 대기 한도. 라이브러리 기본은 5초인데, 그동안 전구 하나가
+# 막혀 있으면 뒤 명령이 줄줄이 밀린다. 핫스팟에서 정상 응답은 수십 ms다.
+SOCKET_TIMEOUT_S = 1.0
+
 
 class YeelightDriver(LightDriver):
     """LAN 직접 제어. 클라우드를 경유하지 않는다.
@@ -58,6 +67,13 @@ class YeelightDriver(LightDriver):
     def __init__(self, ip: str) -> None:
         self._ip = ip
         self._bulb: object | None = None
+        # 전구 하나에 소켓 하나다. 명령이 동시에 나가면 응답이 엉켜 라이브러리가
+        # 연결을 끊는다. 명령 대기 한도(LightConfig.command_timeout_s)를 넘긴
+        # 명령은 스레드에서 계속 돌고 있어서, 잠그지 않으면 다음 명령과 겹친다.
+        self._lock = threading.Lock()
+        # 줄 서 있던 명령이 뒤늦게 나가 새 색을 덮어쓰지 않게, 가장 최근 것만 보낸다.
+        self._seq = itertools.count(1)
+        self._latest = 0
 
     @property
     def ip(self) -> str:
@@ -69,7 +85,46 @@ class YeelightDriver(LightDriver):
 
             # effect="smooth": 급격한 전환은 싸구려 느낌이 난다.
             self._bulb = Bulb(self._ip, effect="smooth", duration=1000, auto_on=False)
-        return self._bulb
+        bulb = self._bulb
+        if getattr(bulb, "_Bulb__socket", None) is None:
+            # 라이브러리는 소켓을 5초 한도로 직접 만든다. 그 전에 짧은 한도로
+            # 만들어 끼워 넣는다 (비공개 속성이지만 이 방법 말고는 못 바꾼다).
+            bulb._Bulb__socket = socket.create_connection(  # type: ignore[attr-defined]
+                (self._ip, YEELIGHT_PORT), timeout=SOCKET_TIMEOUT_S
+            )
+        return bulb
+
+    def _drop_socket(self) -> None:
+        bulb = self._bulb
+        sock = getattr(bulb, "_Bulb__socket", None) if bulb is not None else None
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.close()
+            bulb._Bulb__socket = None  # type: ignore[union-attr]
+
+    def _send(self, seq: int, fn: Callable[[], None]) -> None:
+        """전구 하나에 명령 하나씩. 실패하면 다시 연결해서 한 번 더 보낸다."""
+        with self._lock:
+            if seq != self._latest:
+                return  # 기다리는 사이 더 새 명령이 왔다. 이건 이미 낡았다.
+            try:
+                fn()
+                return
+            except Exception as exc:
+                # 재시도는 연결이 끊긴 경우만. 전구가 직접 거절한 것(분당 명령
+                # 한도 초과 등)을 다시 보내면 한도만 더 깎인다. 라이브러리는
+                # 연결이 끊기면 소켓을 비워 두므로 그걸로 구분한다.
+                dropped = isinstance(exc, OSError) or (
+                    getattr(self._bulb, "_Bulb__socket", None) is None
+                )
+                if not dropped:
+                    raise
+                # 핫스팟이 잠깐 끊기면 소켓이 죽은 채 남는다. 버리고 새로 붙는다.
+                logger.info("light: %s 연결 끊김(%s) — 다시 연결해 재시도", self._ip, exc)
+                self._drop_socket()
+            if seq != self._latest:
+                return
+            fn()
 
     def _apply_sync(
         self, color: RGB, brightness: int, duration_ms: int, kelvin: int | None
@@ -152,7 +207,10 @@ class YeelightDriver(LightDriver):
         duration_ms: int,
         kelvin: int | None = None,
     ) -> None:
-        await asyncio.to_thread(self._apply_sync, color, brightness, duration_ms, kelvin)
+        seq = self._latest = next(self._seq)
+        await asyncio.to_thread(
+            self._send, seq, lambda: self._apply_sync(color, brightness, duration_ms, kelvin)
+        )
 
     supports_sequence = True
 
@@ -163,17 +221,15 @@ class YeelightDriver(LightDriver):
         alt: Sequence[SequenceStep] | None = None,
     ) -> None:
         """시퀀스 전체를 명령 하나로 넘긴다. 진행은 전구가 한다. alt는 무시한다."""
-        await asyncio.to_thread(self._play_sequence_sync, steps, brightness)
+        seq = self._latest = next(self._seq)
+        await asyncio.to_thread(
+            self._send, seq, lambda: self._play_sequence_sync(steps, brightness)
+        )
 
     async def close(self) -> None:
-        bulb = self._bulb
-        self._bulb = None
-        if bulb is None:
-            return
-        with_suppress = getattr(bulb, "_socket", None)
-        if with_suppress is None:
-            return
+        # 예전엔 bulb._socket을 읽었는데, 그 속성은 소켓이 없으면 새로 연결한다.
         try:
-            await asyncio.to_thread(with_suppress.close)
+            await asyncio.to_thread(self._drop_socket)
         except Exception:
             logger.debug("light: yeelight 소켓 정리 실패", exc_info=True)
+        self._bulb = None

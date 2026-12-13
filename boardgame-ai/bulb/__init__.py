@@ -139,15 +139,20 @@ async def reconnect(controller: LightController) -> dict[str, Any]:
     expected = max(len(config.bulb_ips), 1)
     found, source = await discovery.locate(hints)
 
-    if found and sorted(found) != sorted(hints):
+    # 전부 찾았으면 찾은 IP로 바꾼다(IP가 실제로 바뀐 경우). 일부만 찾았으면
+    # 못 찾은 전구를 빼지 않는다 — 핫스팟이 잠깐 끊긴 전구를 빼 버리면 다음
+    # 확인 때까지 그 전구에는 명령이 아예 안 간다. 시연에서 전구 하나가 따로
+    # 놀던 원인이었다.
+    merged = list(found) if len(found) >= expected else list(dict.fromkeys([*hints, *found]))
+    if found and sorted(merged) != sorted(hints):
         try:
-            new_config = replace(config, bulb_ips=tuple(found))
+            new_config = replace(config, bulb_ips=tuple(merged))
             await controller.swap_driver(build_driver(new_config))
             logger.warning(
                 "light: 전구 IP가 바뀌었다 %s → %s. .env의 LIGHT_BULB_IP도 고쳐 두면 "
                 "다음 부팅이 빨라진다.",
                 ",".join(hints),
-                ",".join(found),
+                ",".join(merged),
             )
         except Exception:
             logger.warning("light: 찾은 전구로 갈아 끼우지 못했다", exc_info=True)

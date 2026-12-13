@@ -76,7 +76,9 @@ class LightConfig:
     # 2개를 쓴다. 전부 같은 색·같은 밝기로 함께 움직인다 (bulb/driver/multi.py).
     bulb_ips: tuple[str, ...] = ()
     # 명령 하나가 이 시간을 넘기면 포기한다. 전구 응답 없음이 게임을 끌면 안 된다.
-    command_timeout_s: float = 1.5
+    # 드라이버가 끊긴 연결을 다시 붙여 한 번 더 보내는 시간(소켓 한도 1초 ×
+    # 연결·응답)까지 들어가야 재시도가 중간에 잘리지 않는다.
+    command_timeout_s: float = 3.0
     brightness_floor: dict[str, int] = field(default_factory=lambda: dict(_DEFAULT_FLOORS))
     fallback_floor: int = _FALLBACK_FLOOR
     # 늑대인간 밤 밝기. 전구 1개가 유일한 광원이라 이 값 하나가 밤의 어둠을
@@ -95,7 +97,7 @@ class LightConfig:
             # LIGHT_BULB_IP=172.20.10.5           전구 1개
             # LIGHT_BULB_IP=172.20.10.5,172.20.10.6   전구 2개
             bulb_ips=_env_ips("LIGHT_BULB_IP"),
-            command_timeout_s=_env_float("LIGHT_COMMAND_TIMEOUT", 1.5),
+            command_timeout_s=_env_float("LIGHT_COMMAND_TIMEOUT", 3.0),
             brightness_floor=floors,
             fallback_floor=_env_int("LIGHT_FALLBACK_FLOOR", _FALLBACK_FLOOR),
             night_brightness=_env_int("LIGHT_NIGHT_BRIGHTNESS", 15),
